@@ -19,7 +19,7 @@
  * 12000), OPPI_OUTPUT_DIR (default /tmp/oppi-output).
  */
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -180,6 +180,7 @@ function groupMembers(pgid: number): number[] {
 /**
  * A process the shell started with `&`: a non-interactive shell runs asynchronous commands with
  * SIGINT ignored, and an ignored signal stays ignored across exec. (Linux only; elsewhere: false.)
+ * Node undoes this at startup: see backgroundJobsByStdin.
  */
 function isBackgroundJob(pid: number): boolean {
 	try {
@@ -197,13 +198,54 @@ const signal = (pid: number, sig: NodeJS.Signals) => {
 	} catch {}
 };
 
-/** Stop the foreground part of a command: SIGINT to the group (background jobs ignore it), then SIGKILL what is left of the foreground. */
-async function stopForeground(pgid: number, exited: () => boolean): Promise<void> {
-	signal(-pgid, "SIGINT");
+/**
+ * Background jobs that may not ignore SIGINT (node resets it at startup), with what they started. The shell gives
+ * a `&` command a read-only /dev/null as stdin; its own, from runShell, is read-write. Programs also give their
+ * children a read-only one, so this only looks at what the shell started, and not if the command itself
+ * redirects from /dev/null. (Linux only; elsewhere: none.)
+ */
+function backgroundJobsByStdin(pgid: number, command: string): Set<number> {
+	const jobs = new Set<number>();
+	if (process.platform !== "linux" || !/(?<![&<>|\\])&(?![&>\d])/.test(command) || /<\s*\/dev\/null/.test(command)) return jobs;
+	const parents = new Map<number, number>();
+	for (const pid of groupMembers(pgid)) {
+		try {
+			const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+			parents.set(pid, Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]));
+		} catch {}
+	}
+	for (const [pid, ppid] of parents) {
+		if (pid === pgid || (ppid !== pgid && parents.has(ppid))) continue; // the shell, or not started by it
+		try {
+			const flags = /flags:\s*([0-7]+)/.exec(readFileSync(`/proc/${pid}/fdinfo/0`, "utf8"))?.[1];
+			if (readlinkSync(`/proc/${pid}/fd/0`) === "/dev/null" && flags && (parseInt(flags, 8) & 3) === 0) jobs.add(pid);
+		} catch {}
+	}
+	for (let before = -1; before !== jobs.size; ) {
+		before = jobs.size;
+		for (const [pid, ppid] of parents) if (jobs.has(ppid)) jobs.add(pid);
+	}
+	return jobs;
+}
+
+/**
+ * Stop the foreground part of a command: SIGINT (background jobs ignore it, or are skipped), then SIGKILL what is
+ * left of the foreground. Returns whether background jobs are still running.
+ */
+async function stopForeground(pgid: number, command: string, exited: () => boolean): Promise<boolean> {
+	const jobs = backgroundJobsByStdin(pgid, command);
+	if (jobs.size === 0) signal(-pgid, "SIGINT");
+	else for (const pid of groupMembers(pgid)) if (!jobs.has(pid)) signal(pid, "SIGINT");
 	const deadline = Date.now() + KILL_GRACE_MS;
 	while (!exited() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
-	for (const pid of groupMembers(pgid)) if (!isBackgroundJob(pid)) signal(pid, "SIGKILL");
+	for (const pid of backgroundJobsByStdin(pgid, command)) jobs.add(pid); // started meanwhile
+	let running = false;
+	for (const pid of groupMembers(pgid)) {
+		if (jobs.has(pid) || isBackgroundJob(pid)) running = true;
+		else signal(pid, "SIGKILL");
+	}
 	signal(pgid, "SIGKILL"); // the shell itself
+	return running;
 }
 
 /** Windows has no process groups or SIGINT: stop the whole tree, background jobs included. */
@@ -220,6 +262,7 @@ interface ShellRun {
 	exitCode: number | null;
 	signal: NodeJS.Signals | null;
 	timedOut: boolean;
+	backgroundRunning: boolean; // after a timeout
 	aborted: boolean;
 	seconds: number;
 	output: string;
@@ -238,11 +281,14 @@ async function runShell(command: string, cwd: string, timeoutS: number, abort?: 
 	const viaEnv = commandTransport === "env"; // Git Bash / MSYS2 / Cygwin reads command from PI_BASH_COMMAND (avoids Cygwin 8 KB / newline argv truncation)
 	const spawnArgs = viaStdin || viaEnv ? args : [...args, command];
 	const env = viaEnv ? { ...process.env, PI_BASH_COMMAND: command } : process.env;
-	const child = spawn(shell, spawnArgs, { cwd, detached: !WIN, windowsHide: true, stdio: [viaStdin ? "pipe" : "ignore", fd, fd], env });
+	const stdin = WIN ? "ignore" : openSync("/dev/null", "r+"); // read-write ("ignore" is read-only): see backgroundJobsByStdin
+	const child = spawn(shell, spawnArgs, { cwd, detached: !WIN, windowsHide: true, stdio: [viaStdin ? "pipe" : stdin, fd, fd], env });
 	closeSync(fd);
+	if (typeof stdin === "number") closeSync(stdin);
 	if (viaStdin) child.stdin?.on("error", () => {}).end(command);
 	let exited = false;
 	let timedOut = false;
+	let stopping: Promise<boolean> | undefined;
 	let aborted = false;
 	const done = new Promise<{ code: number | null; sig: NodeJS.Signals | null }>((resolve, reject) => {
 		child.once("error", reject);
@@ -255,7 +301,7 @@ async function runShell(command: string, cwd: string, timeoutS: number, abort?: 
 	const timer = setTimeout(() => {
 		timedOut = true;
 		if (WIN) killTree(pgid);
-		else void stopForeground(pgid, () => exited);
+		else stopping = stopForeground(pgid, command, () => exited);
 	}, timeoutS * 1000);
 	const onAbort = () => {
 		aborted = true;
@@ -265,6 +311,7 @@ async function runShell(command: string, cwd: string, timeoutS: number, abort?: 
 	abort?.addEventListener("abort", onAbort, { once: true });
 	try {
 		const { code, sig } = await done;
+		const backgroundRunning = (await stopping) ?? false;
 		const size = statSync(outputFile).size;
 		const buffer = Buffer.alloc(size);
 		const readFd = openSync(outputFile, "r");
@@ -283,6 +330,7 @@ async function runShell(command: string, cwd: string, timeoutS: number, abort?: 
 			exitCode: code,
 			signal: sig,
 			timedOut,
+			backgroundRunning,
 			aborted,
 			seconds: (Date.now() - started) / 1000,
 			output: buffer.toString("utf8"),
@@ -342,7 +390,7 @@ function bashTool() {
 			if (run.aborted) notes.push("[command aborted]");
 			else if (run.timedOut)
 				notes.push(
-					`[timed out after ${formatSeconds(timeoutS)}: the command was stopped; ${WIN ? "so were background jobs it started" : "background jobs it started are still running"}. If it needs longer, run it again with a larger timeout (seconds), or in the background (nohup CMD > /tmp/NAME.log 2>&1 &) and check the log.]`,
+					`[timed out after ${formatSeconds(timeoutS)}: the command was stopped${WIN ? "; so were background jobs it started" : run.backgroundRunning ? "; background jobs it started are still running" : ""}. If it needs longer, run it again with a larger timeout (seconds), or in the background (nohup CMD > /tmp/NAME.log 2>&1 &) and check the log.]`,
 				);
 			else if (run.exitCode !== 0) notes.push(run.exitCode === null ? `[killed by ${run.signal}]` : `[exit code ${run.exitCode}]`);
 			if (!run.timedOut && run.seconds >= 30) notes.push(`[took ${formatSeconds(run.seconds)}]`);
