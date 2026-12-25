@@ -164,7 +164,7 @@ function groupMembers(pgid: number): number[] {
 			try {
 				const stat = readFileSync(`/proc/${entry}/stat`, "utf8");
 				const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-				if (Number(fields[2]) === pgid) pids.push(Number(entry)); // state ppid pgrp ...
+				if (Number(fields[2]) === pgid && fields[0] !== "Z") pids.push(Number(entry)); // state ppid pgrp ...
 			} catch {}
 		}
 		return pids;
@@ -198,15 +198,18 @@ const signal = (pid: number, sig: NodeJS.Signals) => {
 	} catch {}
 };
 
+/** The command may start background jobs: it has a `&` (perhaps only in a string) that is not part of &&, 2>&1, ... */
+const mayStartJobs = (command: string) => !WIN && /(?<![&<>|\\])&(?![&>\d])/.test(command);
+
 /**
  * Background jobs that may not ignore SIGINT (node resets it at startup), with what they started. The shell gives
  * a `&` command a read-only /dev/null as stdin; its own, from runShell, is read-write. Programs also give their
- * children a read-only one, so this only looks at what the shell started, and not if the command itself
- * redirects from /dev/null. (Linux only; elsewhere: none.)
+ * children a read-only one, so this only looks at the shell's own children (and orphans), and not if a foreground
+ * command redirects from /dev/null. (Linux only; elsewhere: none.)
  */
 function backgroundJobsByStdin(pgid: number, command: string): Set<number> {
 	const jobs = new Set<number>();
-	if (process.platform !== "linux" || !/(?<![&<>|\\])&(?![&>\d])/.test(command) || /<\s*\/dev\/null/.test(command)) return jobs;
+	if (process.platform !== "linux" || !mayStartJobs(command) || /<\s*["']?\/dev\/null(?!\s*(2>&1\s*)?&(?!&))/.test(command)) return jobs;
 	const parents = new Map<number, number>();
 	for (const pid of groupMembers(pgid)) {
 		try {
@@ -234,11 +237,13 @@ function backgroundJobsByStdin(pgid: number, command: string): Set<number> {
  */
 async function stopForeground(pgid: number, command: string, exited: () => boolean): Promise<boolean> {
 	const jobs = backgroundJobsByStdin(pgid, command);
+	const foreground = new Set(groupMembers(pgid).filter((pid) => !jobs.has(pid)));
 	if (jobs.size === 0) signal(-pgid, "SIGINT");
-	else for (const pid of groupMembers(pgid)) if (!jobs.has(pid)) signal(pid, "SIGINT");
+	else for (const pid of foreground) signal(pid, "SIGINT");
 	const deadline = Date.now() + KILL_GRACE_MS;
 	while (!exited() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
-	for (const pid of backgroundJobsByStdin(pgid, command)) jobs.add(pid); // started meanwhile
+	// what jobs started meanwhile; not foreground processes that have lost their parent
+	for (const pid of backgroundJobsByStdin(pgid, command)) if (!foreground.has(pid)) jobs.add(pid);
 	let running = false;
 	for (const pid of groupMembers(pgid)) {
 		if (jobs.has(pid) || isBackgroundJob(pid)) running = true;
@@ -279,7 +284,9 @@ async function runShell(command: string, cwd: string, timeoutS: number, abort?: 
 	const { shell, args, commandTransport } = shellConfig(cwd);
 	const viaStdin = commandTransport === "stdin"; // the legacy WSL bash.exe launcher mangles -c quoting
 	const viaEnv = commandTransport === "env"; // Git Bash / MSYS2 / Cygwin reads command from PI_BASH_COMMAND (avoids Cygwin 8 KB / newline argv truncation)
-	const spawnArgs = viaStdin || viaEnv ? args : [...args, command];
+	// bash replaces itself with the last command, whose children would then look like the shell's; a trap prevents that
+	const script = mayStartJobs(command) ? `trap : USR1\n${command}` : command;
+	const spawnArgs = viaStdin || viaEnv ? args : [...args, script];
 	const env = viaEnv ? { ...process.env, PI_BASH_COMMAND: command } : process.env;
 	const stdin = WIN ? "ignore" : openSync("/dev/null", "r+"); // read-write ("ignore" is read-only): see backgroundJobsByStdin
 	const child = spawn(shell, spawnArgs, { cwd, detached: !WIN, windowsHide: true, stdio: [viaStdin ? "pipe" : stdin, fd, fd], env });

@@ -48,6 +48,13 @@ SCENARIOS = {
                {"tool_calls": [bash("curl -s -o /dev/null -w '%{http_code}' localhost:8002; echo")]},
                {"content": "done"}],
         post="curl -s -o /dev/null -w 'after-exit:%{http_code}' localhost:8002 || echo after-exit:DEAD"),
+    # a server in the background, then a foreground program that hangs with a child of its own: only the server survives
+    "timeout_stops_fg_child": dict(
+        setup="echo 'setInterval(() => {}, 1000)' > /app/child.js; "
+              "echo \"require('child_process').spawn('node', ['child.js'], {stdio: 'ignore'}); setInterval(() => {}, 1000)\" > /app/hang.js",
+        turns=[{"tool_calls": [bash("nohup python3 -m http.server 8003 > /tmp/s.log 2>&1 &\nsleep 0.5\nnode hang.js", timeout=3)]},
+               {"content": "done"}],
+        post="curl -s -o /dev/null -w 'server:%{http_code}' localhost:8003; pgrep -f '^node child.js' >/dev/null && echo ' child:ALIVE' || echo ' child:stopped'"),
     # no timeout given: oppi stops it at its default (OPPI_BASH_TIMEOUT=5 here), pi waits until the run is killed
     "hang_no_timeout": dict(
         turns=[{"tool_calls": [bash("echo begin; sleep 400")]}, {"content": "done"}],
