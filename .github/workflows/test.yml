@@ -1,0 +1,27 @@
+name: test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        pi: [lock, oppi_harbor/lock] # what users install, and the benchmark's
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # poppler-utils, pandoc and zsh: tests that need them skip without them
+      - run: sudo apt-get update && sudo apt-get install -y shellcheck poppler-utils pandoc zsh
+      - if: matrix.pi != 'lock'
+        run: cp ${{ matrix.pi }}/package.json ${{ matrix.pi }}/package-lock.json lock/
+      - run: cd lock && npm ci --ignore-scripts
+      - run: python3 integrations/hlb/sync.py --check
+      - run: npm test
+      - run: python3 tests/scenarios.py --local
+      - run: cd tests/types && npm ci --ignore-scripts && npm run check
+      - run: shellcheck -s sh install.sh && shellcheck bin/oppi
+      - if: matrix.pi == 'lock'
+        run: git diff --exit-code -- lock

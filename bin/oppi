@@ -1,6 +1,72 @@
 #!/usr/bin/env bash
-# oppi = pi + the oppi extension. Every pi argument works (oppi --print "task", oppi --provider ..., ...).
-here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")" && pwd)"
-pi_bin="${OPPI_PI:-$(command -v pi)}"
-[ -x "$here/../lock/node_modules/.bin/pi" ] && pi_bin="$here/../lock/node_modules/.bin/pi"
-exec "$pi_bin" --extension "$here/../extension/oppi.ts" "$@"
+# oppi = pi + the oppi extensions. Every pi argument works (oppi --print "task", oppi --provider ..., ...).
+#   OPPI_PI       pi executable to use (default: lock/node_modules/.bin/pi, else pi on PATH)
+#   OPPI_MINIMAL  set to 1 to load only the core extension (no permission checks or interactive features)
+src="${BASH_SOURCE[0]}"
+while [ -L "$src" ]; do # follow symlinks without readlink -f, which older macOS lacks
+	dir="$(cd -P "$(dirname "$src")" && pwd)"
+	src="$(readlink "$src")"
+	case "$src" in /*) ;; *) src="$dir/$src" ;; esac
+done
+here="$(cd -P "$(dirname "$src")" && pwd)"
+locked="$here/../lock/node_modules/.bin/pi"
+
+# The phone server doesn't need pi, so it also works when pi is missing or broken.
+if [ "${1:-}" = remote ]; then
+	shift
+	if ! command -v "${OPPI_NODE:-node}" >/dev/null 2>&1; then
+		echo "oppi: node not found. Install Node 22.19 or newer, or run install.sh." >&2
+		exit 127
+	fi
+	exec "${OPPI_NODE:-node}" "$here/../remote/cli.mjs" "$@"
+fi
+
+if [ -n "${OPPI_PI:-}" ]; then
+	pi_bin="$OPPI_PI"
+	[ "${OPPI_PINNED:-}" != 1 ] || pinned=1 # set by install.sh's wrapper
+elif [ -x "$locked" ]; then
+	pi_bin="$locked"
+	pinned=1 # by lock/
+elif [ -x "$here/../node_modules/.bin/pi" ]; then # npm install
+	pi_bin="$here/../node_modules/.bin/pi"
+else
+	pi_bin="$(command -v pi)"
+fi
+if [ -z "$pi_bin" ] || ! command -v "$pi_bin" >/dev/null 2>&1; then
+	echo "oppi: pi not found${pi_bin:+ at $pi_bin}. Install the pinned version:" >&2
+	echo "  cd $here/../lock && npm ci --ignore-scripts" >&2
+	exit 127
+fi
+unset OPPI_PINNED
+
+# pi only recognises a subcommand as the first argument, so these go through without extensions.
+case "${1:-}" in
+install | remove | uninstall | update | list | config | auth | mcp) exec "$pi_bin" "$@" ;;
+esac
+
+ext="$here/../extension"
+args=(--extension "$ext/oppi.ts")
+if [ "${OPPI_MINIMAL:-}" != 1 ]; then
+	# The order matters (package.json lists the same). A prompt passes through them in turn: keys rejects
+	# an unknown /command, single holds back what another terminal's conversation would hide, setup asks
+	# about the provider, and only then attach reads the @files. remote comes after look and attach.
+	for name in permissions ui rewind keys single setup look attach remote push; do
+		[ -f "$ext/$name.ts" ] && args+=(--extension "$ext/$name.ts")
+	done
+fi
+
+# Only an interactive session looks for a newer pi. Elsewhere the variable would just reach the
+# commands the agent runs.
+if [ -n "${pinned:-}" ] && [ -t 0 ] && [ -t 1 ]; then
+	previous=
+	for arg in "$@"; do
+		case "$arg" in
+		--) break ;;
+		-p | --print) pinned= ;;
+		json | rpc) [ "$previous" != --mode ] || pinned= ;;
+		esac
+		previous="$arg"
+	done
+	[ -z "$pinned" ] || export PI_SKIP_VERSION_CHECK="${PI_SKIP_VERSION_CHECK:-1}"
+fi
+exec "$pi_bin" "${args[@]}" "$@"

@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "description": "Pinned tools for the type check; separate from lock/, which the benchmark uses",
+  "scripts": {
+    "check": "tsc -p ."
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "typescript": "7.1.2"
+  }
+}

@@ -3,7 +3,8 @@
     OppiMixin  what oppi adds to any Harbor Pi agent: uploads the extension and loads it with --extension.
     Oppi       standalone: Harbor's Pi adapter + the lockfile install. `--agent-import-path oppi_harbor:Oppi`.
 
-The leaderboard subclass (on top of hlb's HFPi) is in integrations/hlb/hf_oppi.py.
+The leaderboard has its own class, HFOppi (on top of its HFPi): integrations/hlb/oppi.patch adds it to
+hlb/harbor_ext/agents.py.
 Everything else (models.json, the run command, trajectory and token accounting) is Harbor's Pi adapter, so
 oppi's trials come out in the same format as pi's.
 """
@@ -21,7 +22,8 @@ from harbor.models.agent.context import AgentContext
 
 ROOT = Path(__file__).resolve().parents[1]
 EXTENSION = ROOT / "extension" / "oppi.ts"
-LOCK = ROOT / "lock"
+# The leaderboard's, so that results stay comparable. lock/ in the repo root is what users install.
+LOCK = Path(__file__).resolve().parent / "lock"
 REMOTE_EXTENSION = PurePosixPath("/tmp/oppi/oppi.ts")
 REMOTE_LOCK = "/tmp/oppi-lock"
 # Settings the extension reads from the environment (defaults in extension/oppi.ts).
@@ -77,7 +79,7 @@ class ModelLimitsMixin:
 
 
 class Oppi(OppiMixin, ModelLimitsMixin, Pi):
-    """oppi on Harbor's Pi adapter, with Pi installed from lock/ (the leaderboard's Pi lockfile) by npm ci."""
+    """oppi on Harbor's Pi adapter, with Pi installed from oppi_harbor/lock/ (the leaderboard's Pi lockfile) by npm ci."""
 
     @staticmethod
     @override

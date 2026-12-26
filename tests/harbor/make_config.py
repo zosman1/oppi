@@ -2,11 +2,14 @@
 
 usage: python tests/harbor/make_config.py OUT.json --tasks a,b,c [--attempts 2] [--concurrent 4]
        [--base-url http://host.docker.internal:8090/v1] [--model qwen3.5-9b] [--agents pi,oppi]
+       [--tasks-dir DIR]   the tblite-verified task folder (default: $OPPI_TASKS_DIR)
+
+smoke10.json and try1.json are examples of its output: replace /path/to/tblite-verified in them, or write your own.
 """
 import argparse
 import json
+import os
 
-TASKS_DIR = "/Users/younesbelkada/Work/harness-eval/tasks/tblite-verified"
 AGENTS = {"pi": "oppi_harbor:PiLocked", "oppi": "oppi_harbor:Oppi"}
 
 p = argparse.ArgumentParser()
@@ -20,7 +23,10 @@ p.add_argument("--agents", default="pi,oppi")
 p.add_argument("--context", type=int, default=65536)
 p.add_argument("--jobs-dir", default="tests/harbor/jobs")
 p.add_argument("--timeout-multiplier", type=float, default=1.0)
+p.add_argument("--tasks-dir", default=os.environ.get("OPPI_TASKS_DIR"))
 a = p.parse_args()
+if not a.tasks_dir:
+    p.error("give --tasks-dir, or set OPPI_TASKS_DIR")
 
 agents = [{
     "import_path": AGENTS[name],
@@ -35,7 +41,7 @@ config = {
     "n_concurrent_trials": a.concurrent,
     "agent_timeout_multiplier": a.timeout_multiplier,
     "environment": {"type": "docker"},
-    "datasets": [{"path": TASKS_DIR, "task_names": a.tasks.split(",")}],
+    "datasets": [{"path": a.tasks_dir, "task_names": a.tasks.split(",")}],
     "agents": agents,
 }
 json.dump(config, open(a.out, "w"), indent=2)

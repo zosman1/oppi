@@ -8,7 +8,7 @@
   },
   "datasets": [
     {
-      "path": "/Users/younesbelkada/Work/harness-eval/tasks/tblite-verified",
+      "path": "/path/to/tblite-verified",
       "task_names": [
         "broken-python"
       ]

@@ -8,11 +8,14 @@ git apply /path/to/oppi/integrations/hlb/oppi.patch
 uv run python -m pytest tests/test_harness_commands.py tests/test_harness_settings.py tests/test_new_harnesses.py
 ```
 
+The tests above passed when the patch was made. They have not been rerun with the current `oppi.ts`, which is much
+changed since; scores measured with the earlier one don't carry over.
+
 What it changes:
 
 | file | change |
 |---|---|
-| `hlb/data/oppi.ts` | the extension (a copy of `extension/oppi.ts`; keep the two in sync) |
+| `hlb/data/oppi.ts` | the extension (a copy of `extension/oppi.ts`; after changing that file, run `python3 integrations/hlb/sync.py`) |
 | `hlb/harbor_ext/agents.py` | `HFOppi(HFPi)`: uploads the extension to `/tmp/hlb-oppi/oppi.ts` and puts `--extension` in front of HFPi's flags (before its closing `--`). Install, model entry (limits, input, compat) and run command are HFPi's |
 | `hlb/wiring.py` | `"oppi": _pi`: the same settings as Pi |
 | `space/static/logos/oppi.svg` | oppi's logo (a copy of `assets/oppi-logo.svg`) |

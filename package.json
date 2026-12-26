@@ -2,13 +2,55 @@
   "name": "@huggingface/oppi",
   "version": "0.1.0",
   "description": "Pi with tools and a system prompt reworked from Harness Leaderboard trajectory findings",
-  "repository": { "type": "git", "url": "git+https://github.com/huggingface/oppi.git" },
-  "keywords": ["pi-package", "pi-extension", "coding-agent"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/huggingface/oppi.git"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "coding-agent"
+  ],
   "type": "module",
-  "files": ["extension/oppi.ts", "README.md"],
-  "pi": { "extensions": ["./extension/oppi.ts"] },
+  "files": [
+    "bin/oppi",
+    "extension/*.ts",
+    "assets/oppi-logo.svg",
+    "README.md",
+    "extension/theme/*",
+    "prompts/*.md",
+    "install.sh",
+    "extension/lib/*.ts",
+    "remote/**"
+  ],
+  "pi": {
+    "extensions": [
+      "./extension/oppi.ts",
+      "./extension/permissions.ts",
+      "./extension/ui.ts",
+      "./extension/rewind.ts",
+      "./extension/keys.ts",
+      "./extension/single.ts",
+      "./extension/setup.ts",
+      "./extension/look.ts",
+      "./extension/attach.ts",
+      "./extension/remote.ts",
+      "./extension/push.ts"
+    ]
+  },
   "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
     "typebox": "*"
+  },
+  "bin": {
+    "oppi": "bin/oppi"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "test": "node --test tests/unit/*.test.mjs"
   }
 }
