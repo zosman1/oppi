@@ -160,6 +160,8 @@ test("a timeout stops the foreground, keeps background jobs and says so", { time
 		["dash", "dash -c 'node int.js {M} & sleep 0.2'"],
 		["started in a loop over names", "for i in {M}; do node int.js $i & done"],
 		["a coprocess", "coproc sleep {M}"],
+		["coreutils timeout", "nohup timeout 100 node idle.js {M} >/dev/null 2>&1 &"],
+		["two on one line", "node idle.js {M} & node idle.js {M} &"],
 	];
 	if (has("java")) {
 		file("Idle.java", "public class Idle { public static void main(String[] a) throws Exception { Thread.sleep(500000); } }");
@@ -182,6 +184,8 @@ test("a timeout stops the foreground, keeps background jobs and says so", { time
 		["node", "node idle.js {M}"],
 		["node with stdin from /dev/null", "node int.js {M} </dev/null"],
 		["node with a child", "node child.js {M}"],
+		["node with a child and & in an argument", "node child.js {M} 'http://x/?a=1&b=2'"],
+		["coreutils timeout and & in an argument", "timeout 100 node idle.js {M} 'a&b'"],
 		["a pipeline", "node idle.js {M} | cat"],
 		["a command substitution", ": $(node int.js {M})"],
 		["make", "printf 'a:\\n\\tsleep {M}\\n' > {M}.mk; make -f {M}.mk"],
@@ -209,7 +213,7 @@ test("a timeout stops the foreground, keeps background jobs and says so", { time
 		await sleep(50);
 		if (running(n) || existsSync(join(d, `${n}.next`))) problems.push(`${name}: the foreground went on`);
 		if (kept && !running(m)) problems.push(`${name}: the background job was stopped`);
-		if (!says.includes(kept ? "background jobs it started are still running" : "no background jobs were found running") || !result.isError || !result.details.timedOut) problems.push(`${name}: ${says}`);
+		if (!says.includes(kept ? "background jobs still running: " : "no background jobs were found running") || !result.isError || !result.details.timedOut) problems.push(`${name}: ${says}`);
 		killMarked(m, n);
 	};
 	const queue = [...cases];
@@ -217,12 +221,31 @@ test("a timeout stops the foreground, keeps background jobs and says so", { time
 	assert.deepEqual(problems, []);
 });
 
+test("a timeout names the background jobs that are left", async () => {
+	const [a, b] = [mark(), mark()];
+	const result = await bash(`nohup timeout 100 sleep ${a} >/dev/null 2>&1 &\n(exit 1) &\nsleep ${b}`, { timeout: 1 });
+	const [, listed] = /background jobs still running: (.*?)\. If it needs longer/.exec(text(result));
+	assert.match(listed, /^timeout \(pid \d+\), sleep \(pid \d+\)$/);
+	for (const [, pid] of listed.matchAll(/pid (\d+)/g)) assert.doesNotThrow(() => process.kill(Number(pid), 0));
+	killMarked(a);
+	const many = await bash(`for i in $(seq 10); do sleep ${a} & done; sleep ${b}`, { timeout: 1 });
+	assert.match(text(many), /(sleep \(pid \d+\),? ){8}and 2 more\. If/);
+	killMarked(a);
+});
+
+test("pkill -f as the last command does not kill the shell", async () => {
+	const m = mark();
+	const result = await bash(`sleep ${m} &\nsleep 0.3\npkill -f 'sleep ${m}'`);
+	assert.equal(result.isError, false, text(result));
+	assert.ok(!running(m));
+});
+
 test("abort keeps background jobs and says so", async () => {
 	const abort = new AbortController();
 	const [a, b, c] = [mark(), mark(), mark()];
 	void until(() => running(a) && running(b) && running(c)).then(() => abort.abort());
 	const result = await bash(`nohup sleep ${a} >/dev/null 2>&1 & setsid sleep ${b} >/dev/null 2>&1 & sleep ${c}`, {}, { signal: abort.signal });
-	assert.match(text(result), /\[command aborted; background jobs it started are still running\]/);
+	assert.match(text(result), /\[command aborted; background jobs still running: sleep \(pid \d+\), sleep \(pid \d+\)\]/);
 	assert.ok(running(a) && running(b) && !running(c));
 	killMarked(a, b);
 });

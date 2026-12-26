@@ -55,6 +55,13 @@ SCENARIOS = {
                {"tool_calls": [bash(f"curl -s -o /dev/null -w '%{{http_code}}' localhost:{PORT2}; echo")]},
                {"content": "done"}],
         post=f"curl -s -o /dev/null -w 'after-exit:%{{http_code}}' localhost:{PORT2} || echo after-exit:DEAD"),
+    # the same with node, which does not keep SIGINT ignored
+    "timeout_keeps_bg_node": dict(
+        setup=f"echo \"require('http').createServer((q, r) => r.end('ok')).listen({PORT2})\" > {APP}/server.js",
+        turns=[{"tool_calls": [bash(f"nohup node server.js > {APP}/s.log 2>&1 &\nsleep 60", timeout=3)]},
+               {"tool_calls": [bash(f"curl -s -o /dev/null -w '%{{http_code}}' localhost:{PORT2}; echo")]},
+               {"content": "done"}],
+        post=f"curl -s -o /dev/null -w 'after-exit:%{{http_code}}' localhost:{PORT2} || echo after-exit:DEAD"),
     # no timeout given: oppi stops it at its default (OPPI_BASH_TIMEOUT=5 here), pi waits until the run is killed
     "hang_no_timeout": dict(
         turns=[{"tool_calls": [bash("echo begin; sleep 400")]}, {"content": "done"}],
@@ -124,7 +131,11 @@ CHECKS = {
     "timeout_keeps_bg": dict(
         both=[finished(3), result(0, "timed out")],
         pi=[result(1, "200", False), post("after-exit:DEAD")],
-        oppi=[result(0, "background jobs it started are still running"), result(1, "^200"), post("after-exit:200")]),
+        oppi=[result(0, r"background jobs still running: python3 \(pid \d+\)"), result(1, "^200"), post("after-exit:200")]),
+    "timeout_keeps_bg_node": dict(
+        both=[finished(3), result(0, "timed out")],
+        pi=[result(1, "200", False), post("after-exit:DEAD")],
+        oppi=[result(0, r"background jobs still running: node \(pid \d+\)"), result(1, "^200"), post("after-exit:200")]),
     "hang_no_timeout": dict(
         pi=[("is still waiting when the run is stopped", lambda r: r["exit"] is None and r["requests"] == 1)],
         oppi=[finished(2), result(0, r"^begin\n\[timed out after 5")]),

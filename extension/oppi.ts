@@ -104,6 +104,7 @@ const CAPPED_KEEP_BYTES = 64 * 1024 * 1024;
 const LOG_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
 /** Logs up to this size are read whole; larger ones are streamed, keeping only their ends. */
 const WHOLE_READ_BYTES = 4 * 1024 * 1024;
+const MAX_LISTED_JOBS = 8;
 const EDIT_SNIPPET_CHARS = 3_000;
 const PDF_MAX_BYTES = 64 * 1024 * 1024;
 const PDF_TIMEOUT_MS = 60_000;
@@ -1274,11 +1275,18 @@ async function runShell(
 
 const formatBytes = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.ceil(n / 1e3)} KB`);
 
+const named = (p: Proc) => `${p.name} (pid ${p.pid})`;
+
+function describeJobs(jobs: Proc[]): string {
+	const more = jobs.length > MAX_LISTED_JOBS ? ` and ${jobs.length - MAX_LISTED_JOBS} more` : "";
+	return `background jobs still running: ${jobs.slice(0, MAX_LISTED_JOBS).map(named).join(", ")}${more}`;
+}
+
 /** What became of the command and its background jobs, as seen after stopping it. */
 function describeStop({ stuck, jobs }: Stopped): string {
-	const jobsText = !jobs ? "so were background jobs it started" : jobs.length ? "background jobs it started are still running" : "no background jobs were found running";
+	const jobsText = !jobs ? "so were background jobs it started" : jobs.length ? describeJobs(jobs) : "no background jobs were found running";
 	if (stuck.length === 0) return `the command was stopped; ${jobsText}`;
-	return `could not stop ${stuck.map((p) => `${p.name} (pid ${p.pid})`).join(", ")}, still running (not permitted, or stuck in the kernel); the rest of the command was stopped; ${jobsText}`;
+	return `could not stop ${stuck.map(named).join(", ")}, still running (not permitted, or stuck in the kernel); the rest of the command was stopped; ${jobsText}`;
 }
 
 function formatSeconds(s: number): string {
@@ -1539,7 +1547,7 @@ function bashTool(cwd: string) {
 			const timedOut = run.cause === "timeout";
 			if (run.cause === "abort") {
 				const { stuck = [], jobs = [] } = run.stopped ?? {};
-				notes.push(stuck.length ? `[command aborted: ${describeStop({ stopped: true, stuck, jobs })}]` : jobs.length ? "[command aborted; background jobs it started are still running]" : "[command aborted]");
+				notes.push(stuck.length ? `[command aborted: ${describeStop({ stopped: true, stuck, jobs })}]` : jobs.length ? `[command aborted; ${describeJobs(jobs)}]` : "[command aborted]");
 			} else if (run.cause === "output")
 				notes.push(
 					`[too much output: ${describeStop(run.stopped!)}. It passed the limit of ${formatBytes(MAX_LOG_BYTES)}, or what the disk has room for. Run it again with its output filtered or redirected to a file.]`,
